@@ -1,0 +1,11 @@
+{"MediaContainer":{"size":1,"Hub":[
+  {"hubIdentifier":"home.continue","title":"Continue Watching","type":"mixed","Metadata":[
+    {"ratingKey":"301","key":"/library/metadata/301","type":"episode","title":"Bad Medicine",
+     "grandparentTitle":"In Plain Sight","grandparentRatingKey":"300",
+     "index":8,"parentIndex":2,"duration":2700000,"viewOffset":900000,
+     "thumb":"/library/metadata/301/thumb/1"},
+    {"ratingKey":"302","key":"/library/metadata/302","type":"movie","title":"A Film",
+     "year":2024,"duration":7200000,"viewOffset":600000,
+     "thumb":"/library/metadata/302/thumb/1"}
+  ]}
+]}}

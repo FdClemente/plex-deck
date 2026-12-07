@@ -1,0 +1,8 @@
+{"MediaContainer":{"size":1,"Metadata":[
+  {"ratingKey":"205","key":"/library/metadata/205","type":"episode","title":"The Episode",
+   "index":5,"parentIndex":2,"grandparentTitle":"A Show",
+   "duration":1800000,"viewOffset":600000,
+   "thumb":"/library/metadata/205/thumb/1700000000",
+   "Media":[{"id":2,"container":"mp4","videoCodec":"h264","audioCodec":"aac",
+     "Part":[{"id":2,"key":"/library/parts/205/1700000000/file.mp4","container":"mp4","Stream":[]}]}]}
+]}}

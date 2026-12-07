@@ -1,0 +1,8 @@
+[package]
+name = "input"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+egui = "0.29.1"
+sdl2 = { version = "0.37.0", features = ["bundled", "static-link"] }

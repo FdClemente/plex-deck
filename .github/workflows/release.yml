@@ -1,0 +1,66 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libmpv-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxss-dev libgl1-mesa-dev
+      - name: Test
+        run: cargo test --workspace
+
+  linux:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libmpv-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxss-dev libgl1-mesa-dev
+      - name: Release binary
+        run: cargo build --release -p app
+      - name: Pack
+        run: |
+          mkdir -p dist
+          cp target/release/plex-deck dist/plex-deck
+          cp install.sh dist/install.sh
+          chmod +x dist/plex-deck dist/install.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: Nightly
+          prerelease: false
+          make_latest: true
+          files: |
+            dist/plex-deck
+            dist/install.sh
+          body: |
+            Steam Deck / Linux x86_64. Native — Proton off.
+
+            ```bash
+            curl -sSfL https://github.com/fdc2001/plex-deck/releases/latest/download/install.sh | bash
+            ```
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

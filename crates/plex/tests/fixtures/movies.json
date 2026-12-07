@@ -1,0 +1,11 @@
+{"MediaContainer":{"size":1,"Metadata":[
+  {"ratingKey":"101","key":"/library/metadata/101","type":"movie","title":"A Movie",
+   "year":2021,"duration":7200000,"thumb":"/library/metadata/101/thumb/1700000000",
+   "summary":"Summary.",
+   "Media":[{"id":1,"container":"mkv","videoCodec":"hevc","audioCodec":"eac3","width":3840,"height":2160,"bitrate":18000,
+     "Part":[{"id":1,"key":"/library/parts/101/1700000000/file.mkv","container":"mkv","Stream":[
+        {"id":11,"streamType":1,"codec":"hevc"},
+        {"id":12,"streamType":2,"codec":"eac3","language":"English","displayTitle":"English (EAC3 5.1)","selected":true},
+        {"id":13,"streamType":3,"codec":"subrip","language":"Portuguese","displayTitle":"Portuguese (SRT)"}
+     ]}]}]}
+]}}

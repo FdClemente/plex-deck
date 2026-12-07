@@ -1,0 +1,26 @@
+[package]
+name = "plex"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+reqwest = { version = "0.12.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0.217", features = ["derive"] }
+serde_json = "1.0.135"
+anyhow = "1.0.95"
+tracing = "0.1.41"
+uuid = { version = "1.11.1", features = ["v4"] }
+url = "2.5.4"
+
+# Keyring backend per platform. `linux-native` (kernel keyutils) is wrong here:
+# it is wiped on reboot. secret-service persists. Without a feature matching the
+# host OS, keyring silently falls back to an in-memory mock that stores nothing
+# — which looks exactly like "the login never persists".
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.1", features = ["sync-secret-service", "vendored"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.1", features = ["apple-native"] }
+
+[dev-dependencies]
+tokio = { version = "1.43.0", features = ["macros", "rt"] }
