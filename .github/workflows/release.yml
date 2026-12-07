@@ -60,7 +60,7 @@ jobs:
             Steam Deck / Linux x86_64. Native — Proton off.
 
             ```bash
-            curl -sSfL https://github.com/fdc2001/plex-deck/releases/latest/download/install.sh | bash
+            curl -sSfL https://github.com/FdClemente/plex-deck/releases/latest/download/install.sh | bash
             ```
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # One-liner:
-#   curl -sSfL https://github.com/fdc2001/plex-deck/releases/latest/download/install.sh | bash
+#   curl -sSfL https://github.com/FdClemente/plex-deck/releases/latest/download/install.sh | bash
 set -euo pipefail
 
-REPO="fdc2001/plex-deck"
+REPO="FdClemente/plex-deck"
 DEST="${HOME}/.local/bin/plex-deck"
 URL="https://github.com/${REPO}/releases/latest/download/plex-deck"
 

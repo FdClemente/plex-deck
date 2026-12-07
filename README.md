@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fdc2001/plex-deck/releases/latest"><img src="https://img.shields.io/github/v/release/fdc2001/plex-deck?label=release" alt="release"></a>
-  <a href="https://github.com/fdc2001/plex-deck/actions"><img src="https://img.shields.io/github/actions/workflow/status/fdc2001/plex-deck/release.yml?label=build" alt="build"></a>
+  <a href="https://github.com/FdClemente/plex-deck/releases/latest"><img src="https://img.shields.io/github/v/release/FdClemente/plex-deck?label=release" alt="release"></a>
+  <a href="https://github.com/FdClemente/plex-deck/actions"><img src="https://img.shields.io/github/actions/workflow/status/FdClemente/plex-deck/release.yml?label=build" alt="build"></a>
   <img src="https://img.shields.io/badge/deck-native-e5a00d" alt="native">
 </p>
 
@@ -22,7 +22,7 @@ Unofficial. Not affiliated with Plex.
 One command, on the Deck (Desktop Mode) or any Linux x86_64 with libmpv:
 
 ```bash
-curl -sSfL https://github.com/fdc2001/plex-deck/releases/latest/download/install.sh | bash
+curl -sSfL https://github.com/FdClemente/plex-deck/releases/latest/download/install.sh | bash
 ```
 
 Puts the binary in `~/.local/bin`. On SteamOS it also adds a Gaming Mode tile. **Proton off.**
@@ -57,7 +57,7 @@ A 4-letter code. Open [plex.tv/link](https://plex.tv/link) on a phone. Token liv
 Needs Rust, libmpv, and (for a local run) SDL2 headers.
 
 ```bash
-git clone https://github.com/fdc2001/plex-deck.git
+git clone https://github.com/FdClemente/plex-deck.git
 cd plex-deck
 ./install-deck.sh
 ```
