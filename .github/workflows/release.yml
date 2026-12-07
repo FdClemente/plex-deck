@@ -43,10 +43,10 @@ jobs:
         run: cargo build --release -p app
       - name: Pack
         run: |
-          mkdir -p dist
-          cp target/release/plex-deck dist/plex-deck
+          chmod +x scripts/pack-linux.sh
+          ./scripts/pack-linux.sh target/release/plex-deck dist
           cp install.sh dist/install.sh
-          chmod +x dist/plex-deck dist/install.sh
+          chmod +x dist/install.sh
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: nightly
@@ -54,10 +54,10 @@ jobs:
           prerelease: false
           make_latest: true
           files: |
-            dist/plex-deck
+            dist/plex-deck-linux-x64.tar.gz
             dist/install.sh
           body: |
-            Steam Deck / Linux x86_64. Native — Proton off.
+            Steam Deck / Linux x86_64. Ships libmpv. Native — Proton off.
 
             ```bash
             curl -sSfL https://github.com/FdClemente/plex-deck/releases/latest/download/install.sh | bash

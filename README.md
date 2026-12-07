@@ -25,7 +25,7 @@ One command, on the Deck (Desktop Mode) or any Linux x86_64 with libmpv:
 curl -sSfL https://github.com/FdClemente/plex-deck/releases/latest/download/install.sh | bash
 ```
 
-Puts the binary in `~/.local/bin`. On SteamOS it also adds a Gaming Mode tile. **Proton off.** Re-run the one-liner after a failed launch — old builds linked `libmpv.so.1`, which SteamOS does not ship.
+Puts the app in `~/.local/opt/plex-deck` with **libmpv bundled** (SteamOS does not ship it). Gaming Mode tile. **Proton off.** Re-run the one-liner to upgrade.
 
 Then: Gaming Mode → Library → Plex Deck.
 
