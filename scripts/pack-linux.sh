@@ -38,4 +38,5 @@ done
 
 tar -C "$OUT" -czf "$OUT/plex-deck-linux-x64.tar.gz" plex-deck lib
 echo "packed $OUT/plex-deck-linux-x64.tar.gz"
-ls -lh "$OUT/plex-deck" "$LIB" | head
+ls -lh "$OUT/plex-deck" "$OUT/plex-deck-linux-x64.tar.gz" || true
+echo "bundled libs: $(find "$LIB" -maxdepth 1 ! -path "$LIB" | wc -l) files, $(du -sh "$LIB" | cut -f1)"
