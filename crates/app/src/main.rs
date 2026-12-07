@@ -1759,6 +1759,14 @@ fn add_to_steam() -> String {
     ));
     let icon_path = icons.join("plex-deck.png");
     let _ = std::fs::write(&icon_path, PNG);
+    let launch = {
+        let wrap = home.join(".local/bin/plex-deck");
+        if wrap.exists() {
+            wrap
+        } else {
+            exe
+        }
+    };
     let desktop = apps.join("plex-deck.desktop");
     let body = format!(
         "[Desktop Entry]\n\
@@ -1769,13 +1777,13 @@ fn add_to_steam() -> String {
          Terminal=false\n\
          Categories=AudioVideo;Game;\n\
          StartupNotify=false\n",
-        exe.display()
+        launch.display()
     );
     if let Err(e) = std::fs::write(&desktop, body) {
         return format!("Could not write shortcut: {e}");
     }
     match std::process::Command::new("steamos-add-to-steam")
-        .arg(&exe)
+        .arg(&launch)
         .status()
     {
         Ok(s) if s.success() => {
