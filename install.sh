@@ -13,6 +13,9 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "Downloading Plex Deck…"
 curl -sSfL "$URL" -o "$TMP/plex-deck.tgz"
+# Drop the previous lib/ so stale or dangling libs from older
+# releases cannot shadow the new bundle or the host.
+rm -rf "$PREFIX/lib"
 tar -xzf "$TMP/plex-deck.tgz" -C "$PREFIX"
 chmod +x "$PREFIX/plex-deck"
 
