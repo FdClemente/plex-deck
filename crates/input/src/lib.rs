@@ -33,6 +33,32 @@ pub enum Action {
     Quit,
 }
 
+/// Which kind of device produced the last input. The Steam on-screen keyboard
+/// is for gamepad and touch; someone typing on a real keyboard does not want it
+/// covering half the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Keyboard,
+    Gamepad,
+    Pointer,
+}
+
+impl Source {
+    /// The device behind an event, or `None` for events that say nothing about
+    /// it (window, display and device-added events, stick drift).
+    pub fn of(ev: &Event) -> Option<Source> {
+        match ev {
+            Event::KeyDown { .. } | Event::TextInput { .. } => Some(Source::Keyboard),
+            Event::ControllerButtonDown { .. } => Some(Source::Gamepad),
+            Event::ControllerAxisMotion { value, .. } if value.abs() > AXIS_DEADZONE => {
+                Some(Source::Gamepad)
+            }
+            Event::MouseButtonDown { .. } | Event::FingerDown { .. } => Some(Source::Pointer),
+            _ => None,
+        }
+    }
+}
+
 /// Analog stick only counts above this — the Deck's sticks have drift.
 const AXIS_DEADZONE: i16 = 12_000;
 /// First repeat after holding the direction.
@@ -371,6 +397,44 @@ mod tests {
         m.set_text_mode(true);
         assert_eq!(m.map(&btn_down(Button::DPadDown)), Some(Action::Down));
         assert_eq!(m.map(&btn_down(Button::A)), Some(Action::Confirm));
+    }
+
+    #[test]
+    fn source_tells_keyboard_gamepad_and_pointer_apart() {
+        assert_eq!(Source::of(&text("a")), Some(Source::Keyboard));
+        assert_eq!(
+            Source::of(&Event::KeyDown {
+                timestamp: 0,
+                window_id: 0,
+                keycode: Some(Keycode::A),
+                scancode: None,
+                keymod: sdl2::keyboard::Mod::empty(),
+                repeat: false,
+            }),
+            Some(Source::Keyboard)
+        );
+        assert_eq!(Source::of(&btn_down(Button::A)), Some(Source::Gamepad));
+        assert_eq!(
+            Source::of(&Event::MouseButtonDown {
+                timestamp: 0,
+                window_id: 0,
+                which: 0,
+                mouse_btn: sdl2::mouse::MouseButton::Left,
+                clicks: 1,
+                x: 0,
+                y: 0,
+            }),
+            Some(Source::Pointer)
+        );
+    }
+
+    #[test]
+    fn stick_drift_does_not_count_as_gamepad_use() {
+        assert_eq!(Source::of(&axis(Axis::LeftX, 5_000)), None);
+        assert_eq!(
+            Source::of(&axis(Axis::LeftX, 30_000)),
+            Some(Source::Gamepad)
+        );
     }
 
     #[test]

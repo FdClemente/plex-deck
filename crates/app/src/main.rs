@@ -1,9 +1,10 @@
 //! Plex Deck — event loop. Glues `plex`, `player`, `input` and `ui` together.
 
+mod keyboard;
 mod task;
 
 use anyhow::{anyhow, Result};
-use input::{Action, Mapper, Pointer};
+use input::{Action, Mapper, Pointer, Source};
 use player::Player;
 use plex::{Client, Item, PlayState};
 use std::sync::Arc;
@@ -60,8 +61,17 @@ fn main() -> Result<()> {
     let client_id = plex::auth::client_identifier(&config_dir)?;
 
     // ---- window + GL ----
+    // On the Deck, SDL's X11 driver reports "has a screen keyboard" (it reads the
+    // SteamDeck env var) and so leaves text input OFF until the app calls
+    // SDL_StartTextInput. We never did, so no TextInput events ever arrived:
+    // neither a real keyboard nor the Steam one could type. Pretend it is not a
+    // Deck, so SDL keeps text input on like on any desktop, and open the Steam
+    // keyboard ourselves (see keyboard.rs) instead of through SDL.
+    sdl2::hint::set_with_priority("SteamDeck", "0", &sdl2::hint::Hint::Override);
     let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
     let video = sdl.video().map_err(|e| anyhow!(e))?;
+    // Belt and braces: text events on, whatever the platform defaulted to.
+    video.text_input().start();
     let game_controller = sdl.game_controller().map_err(|e| anyhow!(e))?;
 
     let gl_attr = video.gl_attr();
@@ -122,6 +132,14 @@ fn main() -> Result<()> {
     let mut posters = Posters::new(rt.handle().clone());
     let mut mapper = Mapper::new();
     let mut pointer = Pointer::new();
+    let mut steam_keyboard = keyboard::OnScreenKeyboard::from_env();
+    tracing::info!(
+        "Steam on-screen keyboard: enabled={}",
+        steam_keyboard.enabled()
+    );
+    // The device behind the latest input; a physical keyboard keeps the Steam
+    // one from popping up over it.
+    let mut last_source = Source::Gamepad;
     // Set while drawing, acted on at the top of the next frame.
     let mut tapped: Option<usize> = None;
     let mut sidebar_click: Option<usize> = None;
@@ -218,6 +236,9 @@ fn main() -> Result<()> {
                 continue;
             }
             pointer.handle(&ev, ppp, egui::vec2(w as f32 / ppp, h as f32 / ppp));
+            if let Some(src) = Source::of(&ev) {
+                last_source = src;
+            }
             if let Some(a) = mapper.map(&ev) {
                 actions.push(a);
             }
@@ -229,6 +250,14 @@ fn main() -> Result<()> {
         for action in actions {
             if action == Action::Quit {
                 break 'main;
+            }
+            // Y on a text field brings the Steam keyboard back, for when it was
+            // dismissed or a physical keyboard kept it from opening.
+            if action == Action::Info && playback.is_none() && is_text_field(nav.current()) {
+                if let Some(cmd) = steam_keyboard.request_open() {
+                    keyboard::dispatch(cmd);
+                }
+                continue;
             }
             if playback.is_some() && nav.picker.is_none() && quality_menu.is_some() {
                 const STEPS: [i32; 6] = [0, 20_000, 12_000, 8_000, 4_000, 2_000];
@@ -914,6 +943,14 @@ fn main() -> Result<()> {
             nav.current(),
             Screen::Search { .. } | Screen::ProfilePin { .. } | Screen::City { .. }
         ));
+        // The Steam keyboard follows the free-text fields. The PIN screen has
+        // its own on-screen keypad, so it is left out.
+        if let Some(cmd) = steam_keyboard.update(
+            playback.is_none() && is_text_field(nav.current()),
+            last_source,
+        ) {
+            keyboard::dispatch(cmd);
+        }
 
         let focus_now = nav.focus_key();
         let follow_focus = focus_now != last_focus;
@@ -969,6 +1006,7 @@ fn main() -> Result<()> {
         let animating = enter.tick(dt);
 
         let mut osd_action = None;
+        let mut field_tapped = false;
         let out = egui_ctx.run(raw_input, |ctx| {
             let out = draw::draw(
                 ctx,
@@ -982,6 +1020,7 @@ fn main() -> Result<()> {
             );
             tapped = out.tapped;
             sidebar_click = out.sidebar;
+            field_tapped = out.field_tapped;
             if out.dismiss {
                 nav.picker = None;
             }
@@ -1059,6 +1098,13 @@ fn main() -> Result<()> {
                 }
             }
         });
+
+        // A tap on the field is "I want to type": show the keyboard.
+        if field_tapped {
+            if let Some(cmd) = steam_keyboard.request_open() {
+                keyboard::dispatch(cmd);
+            }
+        }
 
         // An OSD control maps onto the same actions the gamepad produces, so
         // touch and buttons cannot behave differently.
@@ -1181,7 +1227,18 @@ fn main() -> Result<()> {
     }
     mpv.stop();
     painter.destroy();
+    if let Some(cmd) = steam_keyboard.shutdown() {
+        keyboard::dispatch(cmd);
+        // The URL is handed to Steam from a thread; give it a moment to start
+        // before the process exits.
+        std::thread::sleep(Duration::from_millis(150));
+    }
     Ok(())
+}
+
+/// The screens with a free-text field, where the Steam keyboard is useful.
+fn is_text_field(screen: &Screen) -> bool {
+    matches!(screen, Screen::Search { .. } | Screen::City { .. })
 }
 
 /// Turns an `Intent` into network work. Returns true when the app should quit.
