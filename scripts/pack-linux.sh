@@ -24,7 +24,14 @@ HOST_GLIBC=(
 HOST_SYSTEM=(
   'libGL.so*' 'libGLX*' 'libGLdispatch*' 'libEGL*' 'libOpenGL*' 'libOpenCL*'
   'libglapi*' 'libvulkan*' 'libdrm*' 'libgbm*' 'libva*' 'libvdpau*'
-  'libX*' 'libxcb*' 'libwayland*' 'libdecor*'
+  # X11: only the core client libs that Mesa/GL drivers and the X server
+  # link against stay on the host. Other X extension libs (libXpresent,
+  # libXss, libXv, libXtst, ...) are bundled: SteamOS does not ship all of
+  # them (e.g. no libxpresent package), and they only depend on libX11/libXext.
+  'libX11.so*' 'libX11-xcb*' 'libxcb*' 'libXau*' 'libXdmcp*'
+  'libXext*' 'libXfixes*' 'libXxf86vm*' 'libXrender*' 'libXrandr*'
+  'libXi.so*' 'libXcursor*' 'libXinerama*'
+  'libwayland*' 'libdecor*'
   'libasound*' 'libpulse*' 'libjack*' 'libpipewire*' 'libsndio*'
   'libudev*' 'libsystemd*' 'libdbus*'
 )
