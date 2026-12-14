@@ -15,14 +15,16 @@ pub enum Msg {
     Connecting(String),
     Connected(Client),
     Home {
+        session: String,
         sections: Vec<Section>,
         continue_watching: Vec<Item>,
-        /// The guide provider id and DVR key, when this server has a tuner.
-        /// `None` means no Live TV to offer.
-        dvr: Option<(String, String)>,
-        /// One rail per library: (title, newest items).
-        rails: Vec<(String, Vec<Item>)>,
     },
+    HomeDetails {
+        session: String,
+        rails: Vec<(String, Vec<Item>)>,
+        dvr: Option<(String, String)>,
+    },
+    HomeFailed { session: String, message: String },
     Items(String, Vec<Item>),
     NextEpisode(std::time::Instant, Option<Box<Item>>),
     /// Full metadata for the decision screen.
@@ -205,52 +207,49 @@ pub async fn connect(
 }
 
 pub async fn load_home(tx: Tx, client: Client) {
-    // The two do not depend on each other, so they go out together: on a
-    // remote server that is one round trip saved before anything is drawn.
+    use futures::{StreamExt, stream};
+    let session = client.session_id().to_owned();
     let (sections, cw) = futures::join!(client.sections(), client.continue_watching());
     let sections = match sections {
         Ok(s) => s,
         Err(e) => {
-            let _ = tx.send(Msg::Failed({
-                tracing::warn!("sections failed: {e}");
-                "Connected, but couldn't load your libraries. Press A to retry.".to_string()
-            }));
+            tracing::warn!("sections failed: {e}");
+            let _ = tx.send(Msg::HomeFailed {
+                session,
+                message: "Connected, but couldn't load your libraries. Press A to retry.".to_owned(),
+            });
             return;
         }
     };
-    // Continue-watching is a bonus: if it fails, the home screen still works.
     let continue_watching = cw.unwrap_or_else(|e| {
         tracing::debug!("continueWatching: {e}");
         Vec::new()
     });
-    // One rail per library, fetched together rather than in series: on a remote
-    // server the round trips dominate.
-    let rails = futures::future::join_all(sections.iter().map(|s| {
+    if tx.send(Msg::Home {
+        session: session.clone(),
+        sections: sections.clone(),
+        continue_watching,
+    }).is_err() {
+        return;
+    }
+
+    // The library menu is already usable. Fetch decorative rails with bounded
+    // fan-out, without serializing an independent DVR request behind them.
+    let rails = stream::iter(sections.into_iter().map(|section| {
         let client = client.clone();
-        let (key, title, kind) = (s.key.clone(), s.title.clone(), s.kind.clone());
         async move {
-            match client.recently_added(&key, &kind, RAIL_LEN).await {
-                Ok(items) => (title, items),
+            match client.recently_added(&section.key, &section.kind, RAIL_LEN).await {
+                Ok(items) if !items.is_empty() => Some((section.title, items)),
+                Ok(_) => None,
                 Err(e) => {
-                    // A rail that fails is omitted, not fatal: the rest of the
-                    // home screen is still useful.
-                    tracing::debug!("rail {title} failed: {e}");
-                    (title, Vec::new())
+                    tracing::debug!("rail {} failed: {e}", section.title);
+                    None
                 }
             }
         }
-    }))
-    .await
-    .into_iter()
-    .filter(|(_, items)| !items.is_empty())
-    .collect();
-
-    let _ = tx.send(Msg::Home {
-        sections,
-        continue_watching,
-        rails,
-        dvr: client.dvr_info().await,
-    });
+    })).buffered(4).filter_map(futures::future::ready).collect::<Vec<_>>();
+    let (rails, dvr) = futures::join!(rails, client.dvr_info());
+    let _ = tx.send(Msg::HomeDetails { session, rails, dvr });
 }
 
 pub async fn load_section(tx: Tx, client: Client, key: String, title: String) {

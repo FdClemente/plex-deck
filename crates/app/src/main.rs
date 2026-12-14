@@ -228,6 +228,7 @@ fn main() -> Result<()> {
     }
 
     let mut pump = sdl.event_pump().map_err(|e| anyhow!(e))?;
+    let mut wake_event = None;
 
     'main: loop {
         let frame_start = Instant::now();
@@ -245,7 +246,7 @@ fn main() -> Result<()> {
 
         // ---- input ----
         let mut actions: Vec<Action> = Vec::new();
-        for ev in pump.poll_iter() {
+        for ev in wake_event.take().into_iter().chain(pump.poll_iter()) {
             // Any event at all ends the deep-idle pace, so the first press
             // after a pause is answered at the normal rate.
             idle_since = Instant::now();
@@ -697,6 +698,7 @@ fn main() -> Result<()> {
                         plex::auth::forget_server(&config_dir);
                     }
                     profile_uuid = Some(uuid.clone());
+                    posters.set_scope(None, None);
                     offline_scope = Some(offline::scope(&offline_root, &token));
                     offline_token = Some(token.clone());
                     offline_panel = None;
@@ -749,25 +751,43 @@ fn main() -> Result<()> {
                     status = format!("Connecting to {name}…");
                 }
                 Msg::Connected(c) => {
+                    posters.set_scope(profile_uuid.as_deref(), Some(c.base()));
                     rt.spawn(task::load_home(tx.clone(), c.clone()));
                     client = Some(c);
                     status = "Loading libraries…".into();
                 }
-                Msg::Home {
-                    sections,
-                    continue_watching,
-                    rails,
-                    dvr,
-                } => {
-                    nav.has_live_tv = dvr.is_some();
-                    dvr_info = dvr;
-                    nav.sections = sections;
-                    nav.home = continue_watching;
-                    nav.rails = rails;
-                    nav.replace_root(Screen::Home {
-                        grid: Grid::new(nav.home_len(), COLS),
-                    });
-                    status.clear();
+                Msg::Home { session, sections, continue_watching } => {
+                    if client.as_ref().is_some_and(|c| c.session_id() == session) {
+                        nav.has_live_tv = false;
+                        dvr_info = None;
+                        nav.sections = sections;
+                        nav.home = continue_watching;
+                        nav.rails.clear();
+                        nav.replace_root(Screen::Home {
+                            grid: Grid::new(nav.home_len(), nav.cols),
+                        });
+                        // Connecting in the background must not dismiss a local video.
+                        if playback.is_some() {
+                            nav.push(Screen::Playing);
+                        }
+                        status.clear();
+                    }
+                }
+                Msg::HomeDetails { session, rails, dvr } => {
+                    if client.as_ref().is_some_and(|c| c.session_id() == session) {
+                        nav.has_live_tv = dvr.is_some();
+                        dvr_info = dvr;
+                        nav.rails = rails;
+                        nav.sync_grid();
+                    }
+                }
+                Msg::HomeFailed { session, message } => {
+                    if client.as_ref().is_some_and(|c| c.session_id() == session) {
+                        status.clear();
+                        if playback.is_none() {
+                            nav.fail(message);
+                        }
+                    }
                 }
                 Msg::Items(title, items) => {
                     nav.items = items;
@@ -1016,6 +1036,7 @@ fn main() -> Result<()> {
                 }
                 Msg::SignedOut => {
                     profile_uuid = None;
+                    posters.set_scope(None, None);
                     offline_scope = None;
                     offline_token = None;
                     offline_panel = None;
@@ -1187,8 +1208,7 @@ fn main() -> Result<()> {
             mpv.render(0, w, h)?;
         }
 
-        let posters_changed = posters.poll(&egui_ctx);
-        let _ = posters_changed;
+        posters.poll(&egui_ctx);
 
         // Paused keeps the overlay up: a frozen frame with no controls looks like
         // a hang, and it is exactly when the viewer reaches for a control.
@@ -1514,7 +1534,12 @@ fn main() -> Result<()> {
                 && status.is_empty();
             let target = if quiet { DEEP_IDLE_FRAME } else { IDLE_FRAME };
             if let Some(rest) = target.checked_sub(frame_start.elapsed()) {
-                std::thread::sleep(rest);
+                // SDL wakes immediately on a controller/keyboard event instead
+                // of waiting for the idle frame timer. Preserve that first press.
+                let timeout_ms = rest.as_nanos().div_ceil(1_000_000) as u32;
+                if timeout_ms > 0 {
+                    wake_event = pump.wait_event_timeout(timeout_ms);
+                }
             }
         }
     }
