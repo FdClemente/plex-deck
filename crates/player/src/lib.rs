@@ -110,6 +110,14 @@ impl Player {
         Ok(!p)
     }
 
+    pub fn set_paused(&mut self, paused: bool) -> Result<()> {
+        self.mpv.set_property("pause", paused).map_err(|e| anyhow!("pause: {e}"))
+    }
+
+    pub fn paused_for_cache(&self) -> bool {
+        self.mpv.get_property("paused-for-cache").unwrap_or(false)
+    }
+
     pub fn is_paused(&self) -> bool {
         self.mpv.get_property("pause").unwrap_or(false)
     }
