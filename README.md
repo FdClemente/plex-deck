@@ -54,6 +54,29 @@ In the search and weather-city fields, Gaming Mode opens the Steam keyboard on i
 
 A 4-letter code. Open [plex.tv/link](https://plex.tv/link) on a phone. Token lives in the system keyring.
 
+## Playback on Deck
+
+If a Plex stream stalls after the Deck wakes or Wi-Fi drops, Plex Deck retries
+from the last known playback position. It keeps a short-lived local checkpoint
+for the active profile and server, in addition to the normal Plex timeline.
+
+At the end of an episode, use **A** to play the next one or **B** to go back.
+Use **Up / Down** to reach the autoplay toggle. Autoplay is off by default;
+when enabled, the next episode starts after eight seconds.
+
+## Offline downloads
+
+Open a film or episode and press **Y** to see its estimated original size and
+available storage before downloading. Downloads use the Plex Media Server
+Download Queue and require the server to authorize the title for this profile.
+When the server prepares a converted copy, its final size can differ.
+
+Press **Y** on Home to open Downloads. To use Downloads from a cold start
+without internet, choose a remembered Plex profile while online first.
+Downloads are local to the active profile; they do not sync playback progress
+or download whole seasons. **Y** in Downloads offers to remove the selected
+file; **A** plays it.
+
 ## From source
 
 Needs Rust, libmpv, and (for a local run) SDL2 headers.
