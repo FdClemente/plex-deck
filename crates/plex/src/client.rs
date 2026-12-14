@@ -41,6 +41,11 @@ impl Client {
         &self.base
     }
 
+    /// Opaque correlation key for results from this connection, not a token.
+    pub fn session_id(&self) -> &str {
+        &self.session
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
     }
