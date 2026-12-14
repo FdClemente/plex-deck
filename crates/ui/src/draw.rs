@@ -1376,125 +1376,131 @@ fn poster(
         clicked = resp.clicked();
         hit = slot;
 
-        // The lift has to be decided before anything is painted: growing the
-        // rect afterwards left the artwork at its old size inside a larger
-        // border.
-        let lit = ui
-            .ctx()
-            .animate_bool_with_time(resp.id.with("lit"), focused, 0.12);
-        // No scaling: growing the rect moved the border but the image inside
-        // kept its own size, which left art adrift in a bigger frame. Depth
-        // comes from the shadow alone.
-        let rect = slot;
-        if lit > 0.01 {
-            let shadow = egui::epaint::Shadow {
-                offset: egui::vec2(0.0, 6.0),
-                blur: 22.0,
-                spread: 0.0,
-                color: egui::Color32::from_black_alpha((150.0 * lit) as u8),
+        // Keep the widget geometry for controller scrolling without fetching
+        // or painting artwork that is outside the viewport.
+        if ui.is_rect_visible(slot.expand(space::XS)) {
+            // The lift has to be decided before anything is painted: growing the
+            // rect afterwards left the artwork at its old size inside a larger
+            // border.
+            let lit = ui
+                .ctx()
+                .animate_bool_with_time(resp.id.with("lit"), focused, 0.12);
+            // No scaling: growing the rect moved the border but the image inside
+            // kept its own size, which left art adrift in a bigger frame. Depth
+            // comes from the shadow alone.
+            let rect = slot;
+            if lit > 0.01 {
+                let shadow = egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 6.0),
+                    blur: 22.0,
+                    spread: 0.0,
+                    color: egui::Color32::from_black_alpha((150.0 * lit) as u8),
+                };
+                ui.painter().add(shadow.as_shape(rect, radius::XS));
+            }
+
+            let tex = match (art_key(item, shape), client) {
+                (Some(src), Some(c)) => {
+                    let key = format!("{src}@{}x{}", size.x as u32, size.y as u32);
+                    posters
+                        .get_with(&key, || c.image_url(src, size.x as u32 * 2, size.y as u32 * 2))
+                        .cloned()
+                }
+                _ => None,
             };
-            ui.painter().add(shadow.as_shape(rect, radius::XS));
-        }
 
-        let tex = match (art_key(item, shape), client) {
-            (Some(src), Some(c)) => {
-                let url = c.image_url(src, size.x as u32 * 2, size.y as u32 * 2);
-                let key = format!("{src}@{}x{}", size.x as u32, size.y as u32);
-                posters.get(&key, &url).cloned()
+            // Artwork sits flush in a near-square corner: heavy rounding turns a
+            // film poster into an app icon.
+            match tex {
+                Some(t) => {
+                    paint_cover(ui, rect, &t, radius::XS);
+                }
+                None => {
+                    ui.painter().rect_filled(rect, radius::XS, PANEL);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &item.title,
+                        egui::FontId::proportional(text::XS),
+                        DIM,
+                    );
+                }
             }
-            _ => None,
-        };
 
-        // Artwork sits flush in a near-square corner: heavy rounding turns a
-        // film poster into an app icon.
-        match tex {
-            Some(t) => {
-                paint_cover(ui, rect, &t, radius::XS);
+            // Unfocused art is dimmed, so the focused poster is the brightest thing
+            // on a black screen. This is the focus signal doing most of the work;
+            // the ring only confirms it. egui animates the value for us and asks
+            // for another frame only while it is changing.
+            let dim = ((1.0 - lit) * 82.0) as u8;
+            if dim > 0 {
+                ui.painter()
+                    .rect_filled(rect, radius::XS, egui::Color32::from_black_alpha(dim));
             }
-            None => {
-                ui.painter().rect_filled(rect, radius::XS, PANEL);
-                ui.painter().text(
+
+            // The focused card carries a play button: it says what A does without
+            // a legend, which is how the reference reads at a glance.
+            if lit > 0.4 {
+                let a = ((lit - 0.4) / 0.6).clamp(0.0, 1.0);
+                let d = 46.0;
+                ui.painter().circle_filled(
                     rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    &item.title,
-                    egui::FontId::proportional(text::XS),
-                    DIM,
+                    d / 2.0,
+                    ACCENT.gamma_multiply(a),
+                );
+                draw_icon(
+                    ui,
+                    egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(d * 0.44)),
+                    Icon::Play,
+                    color::SURFACE.gamma_multiply(a),
                 );
             }
-        }
 
-        // Unfocused art is dimmed, so the focused poster is the brightest thing
-        // on a black screen. This is the focus signal doing most of the work;
-        // the ring only confirms it. egui animates the value for us and asks
-        // for another frame only while it is changing.
-        let dim = ((1.0 - lit) * 82.0) as u8;
-        if dim > 0 {
-            ui.painter()
-                .rect_filled(rect, radius::XS, egui::Color32::from_black_alpha(dim));
-        }
+            // Watched badge in the corner: scanning a library, "have I seen this"
+            // is the question the artwork cannot answer.
+            if item.view_count.unwrap_or(0) > 0 {
+                let d = 22.0;
+                let badge = egui::Rect::from_min_size(
+                    egui::pos2(rect.right() - d - 6.0, rect.top() + 6.0),
+                    egui::vec2(d, d),
+                );
+                ui.painter().rect_filled(badge, radius::XS, color::SURFACE);
+                draw_icon(ui, badge.shrink(5.0), Icon::Check, color::TEXT);
+            }
 
-        // The focused card carries a play button: it says what A does without
-        // a legend, which is how the reference reads at a glance.
-        if lit > 0.4 {
-            let a = ((lit - 0.4) / 0.6).clamp(0.0, 1.0);
-            let d = 46.0;
-            ui.painter().circle_filled(
-                rect.center(),
-                d / 2.0,
-                ACCENT.gamma_multiply(a),
-            );
-            draw_icon(
-                ui,
-                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(d * 0.44)),
-                Icon::Play,
-                color::SURFACE.gamma_multiply(a),
-            );
-        }
+            if let Some(p) = item.progress().filter(|p| *p > 0.01) {
+                let track = egui::Rect::from_min_size(
+                    rect.left_bottom() - egui::vec2(0.0, 5.0),
+                    egui::vec2(rect.width(), 5.0),
+                );
+                ui.painter()
+                    .rect_filled(track, 0.0, egui::Color32::from_black_alpha(190));
+                let bar =
+                    egui::Rect::from_min_size(track.min, egui::vec2(track.width() * p, track.height()));
+                ui.painter().rect_filled(bar, 0.0, ACCENT);
+            }
 
-        // Watched badge in the corner: scanning a library, "have I seen this"
-        // is the question the artwork cannot answer.
-        if item.view_count.unwrap_or(0) > 0 {
-            let d = 22.0;
-            let badge = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - d - 6.0, rect.top() + 6.0),
-                egui::vec2(d, d),
-            );
-            ui.painter().rect_filled(badge, radius::XS, color::SURFACE);
-            draw_icon(ui, badge.shrink(5.0), Icon::Check, color::TEXT);
-        }
+            // Hover reads as focus too, so a pointer gets the same affordance as
+            // the D-pad without inventing a second visual language.
+            // The ring grows in rather than appearing: at 2px it is easy to miss
+            // which poster just took focus when moving quickly.
+            if lit > 0.01 || resp.hovered() {
+                let w = if focused { FOCUS_RING * lit } else { 1.5 };
+                // On the artwork's own edge: expanding again put the ring a gap
+                // away from the image it is meant to frame.
+                ui.painter().rect_stroke(
+                    rect,
+                    radius::XS,
+                    egui::Stroke::new(
+                        w.max(1.0),
+                        if focused {
+                            ACCENT.gamma_multiply(lit.max(0.4))
+                        } else {
+                            color::TEXT
+                        },
+                    ),
+                );
+            }
 
-        if let Some(p) = item.progress().filter(|p| *p > 0.01) {
-            let track = egui::Rect::from_min_size(
-                rect.left_bottom() - egui::vec2(0.0, 5.0),
-                egui::vec2(rect.width(), 5.0),
-            );
-            ui.painter()
-                .rect_filled(track, 0.0, egui::Color32::from_black_alpha(190));
-            let bar =
-                egui::Rect::from_min_size(track.min, egui::vec2(track.width() * p, track.height()));
-            ui.painter().rect_filled(bar, 0.0, ACCENT);
-        }
-
-        // Hover reads as focus too, so a pointer gets the same affordance as
-        // the D-pad without inventing a second visual language.
-        // The ring grows in rather than appearing: at 2px it is easy to miss
-        // which poster just took focus when moving quickly.
-        if lit > 0.01 || resp.hovered() {
-            let w = if focused { FOCUS_RING * lit } else { 1.5 };
-            // On the artwork's own edge: expanding again put the ring a gap
-            // away from the image it is meant to frame.
-            ui.painter().rect_stroke(
-                rect,
-                radius::XS,
-                egui::Stroke::new(
-                    w.max(1.0),
-                    if focused {
-                        ACCENT.gamma_multiply(lit.max(0.4))
-                    } else {
-                        color::TEXT
-                    },
-                ),
-            );
         }
 
         ui.add_space(space::SM);
