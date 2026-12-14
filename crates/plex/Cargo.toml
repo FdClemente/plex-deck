@@ -10,6 +10,7 @@ serde_json = "1.0.135"
 anyhow = "1.0.95"
 tracing = "0.1.41"
 uuid = { version = "1.11.1", features = ["v4"] }
+tokio = { version = "1.43.0", features = ["time"] }
 url = "2.5.4"
 
 # Keyring backend per platform. `linux-native` (kernel keyutils) is wrong here:
