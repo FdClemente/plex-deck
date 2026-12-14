@@ -1,6 +1,9 @@
 //! Plex Deck — event loop. Glues `plex`, `player`, `input` and `ui` together.
 
 mod keyboard;
+mod next_episode;
+mod resume;
+mod offline;
 mod task;
 
 use anyhow::{anyhow, Result};
@@ -41,6 +44,7 @@ struct Playback {
     item: Item,
     last_report: Instant,
     scrobbled: bool,
+    recovery: resume::Recovery,
 }
 
 fn main() -> Result<()> {
@@ -119,6 +123,10 @@ fn main() -> Result<()> {
         .build()?;
     let mut nav = Nav::new(COLS);
     let mut quality = plex::auth::quality_kbps(&config_dir);
+    let mut autoplay = next_episode::autoplay(&config_dir);
+    let mut post_play: Option<next_episode::PostPlay> = None;
+    let mut post_command: Option<next_episode::Command> = None;
+
     nav.quality_kbps = quality;
     nav.city = plex::auth::city(&config_dir);
     let mut weather: Option<(i32, u8)> = None;
@@ -175,7 +183,18 @@ fn main() -> Result<()> {
     // A remembered profile stores that profile's own token instead, which is
     // why a default start connects without asking anything.
     let mut account_token: Option<String> = None;
-    nav.default_profile = plex::auth::default_profile(&config_dir).map(|(_, t)| t);
+    let offline_root = directories::ProjectDirs::from("", "", "plex-deck")
+        .map(|dirs| dirs.data_local_dir().to_path_buf()).unwrap_or_else(|| config_dir.clone());
+    let mut offline_scope = None;
+    let mut offline_token = None;
+    let mut offline_panel = None;
+    let mut offline_saved: Vec<offline::Saved> = Vec::new();
+    let mut offline_busy = false;
+    let mut offline_click = None;
+
+    let remembered_profile = plex::auth::default_profile(&config_dir);
+    let mut profile_uuid = remembered_profile.as_ref().map(|(uuid, _)| uuid.clone());
+    nav.default_profile = remembered_profile.map(|(_, t)| t);
     nav.profile = nav.default_profile.clone();
 
     // A stored token skips the login.
@@ -183,6 +202,8 @@ fn main() -> Result<()> {
         Some(token) => {
             account_token = Some(token.clone());
             if nav.default_profile.is_some() {
+                offline_scope = Some(offline::scope(&offline_root, &token));
+                offline_token = Some(token.clone());
                 status = "Connecting to the server…".into();
                 rt.spawn(task::connect(
                     tx.clone(),
@@ -247,9 +268,108 @@ fn main() -> Result<()> {
             actions.push(a);
         }
 
+        match offline_click.take() {
+            Some(offline::Click::Action(action)) => actions.push(action),
+            Some(offline::Click::Select(i)) if matches!(offline_panel, Some(offline::Panel::Library(_))) => {
+                offline_panel = Some(offline::Panel::Library(i));
+            }
+            _ => {}
+        }
         for action in actions {
             if action == Action::Quit {
                 break 'main;
+            }
+            if let Some(post) = post_play.as_mut() {
+                use next_episode::Command;
+                match action {
+                    Action::Back => post_command = Some(Command::Close),
+                    Action::Confirm if post.next.is_some() => {
+                        post_command = Some(if post.selected == 0 {
+                            Command::Play
+                        } else {
+                            Command::Toggle
+                        });
+                    }
+                    Action::Up | Action::Down if post.next.is_some() => {
+                        post.selected = usize::from(action == Action::Down);
+                        post.autoplay_at = None;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if playback.is_none() {
+                if let Some(root) = offline_scope.as_ref() {
+                    let preplay = if matches!(nav.current(), Screen::Preplay { .. }) && client.as_ref().zip(offline_token.as_deref()).is_some_and(|(client, token)| client.uses_token(token)) {
+                        nav.preplay.as_ref().filter(|item| matches!(item.kind.as_str(), "movie" | "episode"))
+                    } else { None };
+                    let route = matches!(nav.current(), Screen::Home { .. } | Screen::Error { .. } | Screen::Login { .. });
+                    if let Some(panel) = offline_panel.take() {
+                        use offline::Panel;
+                        offline_panel = match (panel, action) {
+                            (Panel::Library(index), Action::Up) => Some(Panel::Library(index.saturating_sub(1))),
+                            (Panel::Library(index), Action::Down) => Some(Panel::Library((index + 1).min(offline_saved.len().saturating_sub(1)))),
+                            (Panel::Library(index), Action::Info) if !offline_saved.is_empty() => Some(Panel::Remove(index)),
+                            (Panel::Library(index), Action::Confirm) => {
+                                if let Some(saved) = offline_saved.get(index) {
+                                    let local = saved.path.to_str().ok_or_else(|| anyhow!("Invalid local path"))
+                                        .and_then(|path| mpv.load(path, 0));
+                                    match local {
+                                        Ok(()) => {
+                                            nav.push(Screen::Playing);
+                                            osd_until = Some(Instant::now() + OSD_TIMEOUT);
+                                            playback = Some(Playback {
+                                                item: Item { title: saved.entry.title.clone(), duration: saved.entry.duration, ..Default::default() },
+                                                last_report: Instant::now(), scrobbled: false,
+                                                recovery: resume::Recovery::new(false, 0, Instant::now()),
+                                            });
+                                            None
+                                        }
+                                        Err(_) => {
+                                            status = "Could not open the downloaded file".into();
+                                            Some(Panel::Library(index))
+                                        }
+                                    }
+                                } else { Some(Panel::Library(index)) }
+                            }
+                            (Panel::Confirm(item), Action::Confirm) if !offline_busy => {
+                                if let Some(client) = client.clone().filter(|client| offline_token.as_deref().is_some_and(|token| client.uses_token(token))) {
+                                    let (root, tx) = (root.clone(), tx.clone());
+                                    offline_busy = true;
+                                    status = "Downloading with Plex…".into();
+                                    rt.spawn(async move {
+                                        let result = offline::download(&root, &client, item).await
+                                            .map_err(|error| error.downcast_ref::<reqwest::Error>()
+                                                .map(|err| if let Some(code) = err.status() { format!("Plex refused the download ({code})") } else { "Download connection failed".into() })
+                                                .unwrap_or_else(|| error.to_string()));
+                                        let _ = tx.send(Msg::OfflineFinished { scope: root, result });
+                                    });
+                                }
+                                offline_saved = offline::entries(root);
+                                Some(Panel::Library(0))
+                            }
+                            (Panel::Remove(index), Action::Confirm) => {
+                                if let Some(saved) = offline_saved.get(index) {
+                                    if offline::remove(saved).is_err() { status = "Could not remove the download".into(); }
+                                }
+                                offline_saved = offline::entries(root);
+                                Some(Panel::Library(index.min(offline_saved.len().saturating_sub(1))))
+                            }
+                            (Panel::Remove(index), Action::Back) => Some(Panel::Library(index)),
+                            (_, Action::Back) => None,
+                            (panel, _) => Some(panel),
+                        };
+                        continue;
+                    }
+                    if action == Action::Info && (preplay.is_some() || route) {
+                        offline_panel = if let Some(item) = preplay { Some(offline::Panel::Confirm(item.clone())) }
+                        else {
+                            offline_saved = offline::entries(root);
+                            Some(offline::Panel::Library(0))
+                        };
+                        continue;
+                    }
+                }
             }
             // Y on a text field brings the Steam keyboard back, for when it was
             // dismissed or a physical keyboard kept it from opening.
@@ -272,7 +392,7 @@ fn main() -> Result<()> {
                         nav.quality_kbps = quality;
                         plex::auth::save_quality(&config_dir, quality);
                         quality_menu = None;
-                        if let (Some(pb), Some(c)) = (&playback, &client) {
+                        if let (Some(pb), Some(c)) = (playback.as_ref().filter(|pb| !pb.item.rating_key.is_empty()), &client) {
                             rt.spawn(task::resolve_play(
                                 tx.clone(),
                                 c.clone(),
@@ -305,6 +425,11 @@ fn main() -> Result<()> {
                     Action::Confirm => match row {
                         0 | 1 => {
                             if let Some(pb) = &playback {
+                                if pb.item.rating_key.is_empty() {
+                                    let kind = if row == 0 { player::TrackKind::Audio } else { player::TrackKind::Sub };
+                                    let _ = cycle_track(&mut mpv, kind);
+                                    continue;
+                                }
                                 nav.preplay = Some(pb.item.clone());
                                 nav.picker = Some((
                                     if row == 0 {
@@ -317,6 +442,9 @@ fn main() -> Result<()> {
                             }
                         }
                         3 => {
+                            if playback.as_ref().is_some_and(|pb| pb.item.rating_key.is_empty()) {
+                                continue;
+                            }
                             const STEPS: [i32; 6] = [0, 20_000, 12_000, 8_000, 4_000, 2_000];
                             let i = STEPS.iter().position(|s| *s == quality).unwrap_or(0);
                             quality_menu = Some(i);
@@ -464,6 +592,39 @@ fn main() -> Result<()> {
         }
 
         // ---- network messages ----
+        if post_command.is_none()
+            && post_play
+                .as_ref()
+                .and_then(|post| post.autoplay_at)
+                .is_some_and(|at| Instant::now() >= at)
+        {
+            post_command = Some(next_episode::Command::Play);
+        }
+        if let Some(command) = post_command.take() {
+            use next_episode::Command;
+            match command {
+                Command::Toggle => {
+                    if let Some(post) = post_play.as_mut() {
+                        autoplay = !autoplay;
+                        next_episode::save_autoplay(&config_dir, autoplay);
+                        post.set_autoplay(autoplay);
+                    }
+                }
+                Command::Play | Command::Close => {
+                    if let Some(post) = post_play.take() {
+                        nav.stack.pop();
+                        nav.sync_grid();
+                        if let (Command::Play, Some(next), Some(c)) = (command, post.next, &client) {
+                            status = "Starting next episode…".into();
+                            rt.spawn(task::resolve_play(
+                                tx.clone(), c.clone(), next.rating_key, 0, quality,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         while let Ok(msg) = rx.try_recv() {
             idle_since = Instant::now();
             match msg {
@@ -496,6 +657,7 @@ fn main() -> Result<()> {
                     match (users.len(), account_token.clone()) {
                         // One profile (or none listed) is not a choice: go on.
                         (0..=1, Some(token)) => {
+                            profile_uuid = users.first().map(|u| u.uuid.clone());
                             status = "Connecting to the server…".into();
                             rt.spawn(task::connect(
                                 tx.clone(),
@@ -530,6 +692,15 @@ fn main() -> Result<()> {
                     uuid,
                     remember,
                 } => {
+                    // The cached Plex server token is specific to the last profile.
+                    if profile_uuid.as_deref() != Some(uuid.as_str()) {
+                        plex::auth::forget_server(&config_dir);
+                    }
+                    profile_uuid = Some(uuid.clone());
+                    offline_scope = Some(offline::scope(&offline_root, &token));
+                    offline_token = Some(token.clone());
+                    offline_panel = None;
+                    offline_saved.clear();
                     nav.profile = Some(title.clone());
                     // The picker and any PIN screen have done their job; the
                     // app goes back to a clean root while the server loads.
@@ -699,7 +870,15 @@ fn main() -> Result<()> {
                         status = format!("{} subtitles found", nav.extra_subs.len());
                     }
                 }
-                Msg::Preplay(item) => {
+                Msg::Preplay(mut item) => {
+                    if let Some((profile, server)) = checkpoint_scope(profile_uuid.as_deref(), client.as_ref()) {
+                        if let Some(position) = resume::restore(&config_dir, profile, &server, &item.rating_key) {
+                            let not_finished = item.duration.is_none_or(|d| position.saturating_add(5_000) < d);
+                            if not_finished && position > item.view_offset.unwrap_or(0) {
+                                item.view_offset = Some(position);
+                            }
+                        }
+                    }
                     nav.preplay = Some(*item);
                     if matches!(nav.current(), Screen::Preplay { .. }) {
                         nav.picker = None;
@@ -755,6 +934,17 @@ fn main() -> Result<()> {
                         status.clear();
                     }
                 }
+                Msg::NextEpisode(request, next) => {
+                    if let Some(post) = post_play.as_mut().filter(|post| post.request == request) {
+                        if let Some(next) = next {
+                            post.set_next(*next, autoplay);
+                        } else {
+                            post_play = None;
+                            nav.stack.pop();
+                            nav.sync_grid();
+                        }
+                    }
+                }
                 Msg::PlayUrl {
                     url,
                     item,
@@ -778,7 +968,15 @@ fn main() -> Result<()> {
                                     offset_ms,
                                 ));
                             }
+                            let remote = !item.is_channel() && !item.rating_key.is_empty() && (url.starts_with("https://") || url.starts_with("http://"));
+                            // Play-from-start must not pick up a checkpoint from the previous session.
+                            if remote && offset_ms == 0 {
+                                if let Some((profile, server)) = checkpoint_scope(profile_uuid.as_deref(), client.as_ref()) {
+                                    resume::clear(&config_dir, profile, &server, &item.rating_key);
+                                }
+                            }
                             playback = Some(Playback {
+                                recovery: resume::Recovery::new(remote, offset_ms, Instant::now()),
                                 item: *item,
                                 last_report: Instant::now(),
                                 scrobbled: false,
@@ -806,7 +1004,22 @@ fn main() -> Result<()> {
                 Msg::Status(line) => {
                     status = line;
                 }
+                Msg::OfflineFinished { scope, result } => {
+                    offline_busy = false;
+                    if offline_scope.as_ref() == Some(&scope) {
+                        offline_saved = offline::entries(&scope);
+                        status = match result {
+                            Ok(()) => "Download ready for offline playback".into(),
+                            Err(error) => format!("Download failed: {error}"),
+                        };
+                    }
+                }
                 Msg::SignedOut => {
+                    profile_uuid = None;
+                    offline_scope = None;
+                    offline_token = None;
+                    offline_panel = None;
+                    offline_saved.clear();
                     client = None;
                     dvr_info = None;
                     playback = None;
@@ -835,9 +1048,64 @@ fn main() -> Result<()> {
             nav.sync_grid();
         }
 
-        // ---- periodic timeline + end of file ----
+        // A sleeping Deck can lose its stream while the app stays open. Keep
+        // the last valid position even when mpv clears its playback properties.
+        let mut interrupted_end = false;
         if let (Some(pb), Some(c)) = (playback.as_mut(), client.as_ref()) {
-            let pos = mpv.position_ms();
+            if pb.recovery.remote() {
+                let now = Instant::now();
+                let eof = mpv.eof();
+                let idle = mpv.idle();
+                let buffering = !mpv.is_paused() && mpv.paused_for_cache();
+                let mpv_duration = mpv.duration_ms();
+                let duration = if mpv_duration > 0 {
+                    mpv_duration
+                } else {
+                    pb.item.duration.unwrap_or(0)
+                };
+                pb.recovery.sample(
+                    now,
+                    mpv.position_ms(),
+                    !idle && !buffering && !eof && mpv.has_video(),
+                );
+                interrupted_end = pb.recovery.interrupted(eof, duration);
+                if pb.recovery.checkpoint_due(now) {
+                    if let Some((profile, server)) = checkpoint_scope(profile_uuid.as_deref(), Some(c)) {
+                        let saved = resume::save(&config_dir, profile, &server, &pb.item.rating_key, pb.recovery.position()).is_ok();
+                        pb.recovery.saved(now, saved);
+                    }
+                }
+                if pb.recovery.retry(now, idle || buffering || interrupted_end) {
+                    let paused = mpv.is_paused();
+                    let position = pb.recovery.position();
+                    // Build a fresh URL; don't retain stream credentials in the
+                    // checkpoint. Seek once in mpv rather than into an offset HLS playlist.
+                    let url = plex::choose_stream(c, &pb.item, 0, quality);
+                    if mpv.load(&url, position).is_ok() {
+                        let _ = mpv.set_paused(paused);
+                    }
+                    status = "Reconnecting to Plex…".into();
+                }
+            }
+        }
+
+        if playback.as_ref().is_some_and(|pb| pb.item.rating_key.is_empty()) && mpv.eof() {
+            mpv.stop();
+            playback = None;
+            nav.stack.pop();
+            nav.sync_grid();
+            if let Some(root) = &offline_scope {
+                offline_saved = offline::entries(root);
+                offline_panel = Some(offline::Panel::Library(0));
+            }
+        }
+
+        // ---- periodic timeline + end of file (Plex media only) ----
+        if let (Some(pb), Some(c)) = (
+            playback.as_mut().filter(|pb| !pb.item.rating_key.is_empty()),
+            client.as_ref(),
+        ) {
+            let pos = report_position(pb, &mpv);
             // A live channel has no position to resume into and nothing to
             // mark watched: reporting progress against it would write nonsense
             // back to the server.
@@ -852,8 +1120,11 @@ fn main() -> Result<()> {
                 rt.spawn(task::report(c.clone(), pb.item.clone(), state, pos));
             }
 
-            if !live && mpv.eof() && !pb.scrobbled {
+            if !live && !interrupted_end && mpv.eof() && !pb.scrobbled {
                 pb.scrobbled = true;
+                if let Some((profile, server)) = checkpoint_scope(profile_uuid.as_deref(), Some(c)) {
+                    resume::clear(&config_dir, profile, &server, &pb.item.rating_key);
+                }
                 let (c2, key) = (c.clone(), pb.item.rating_key.clone());
                 rt.spawn(async move {
                     if let Err(e) = c2.mark_watched(&key).await {
@@ -866,10 +1137,23 @@ fn main() -> Result<()> {
                     PlayState::Stopped,
                     pos,
                 ));
+                if pb.item.kind == "episode" && !pb.item.rating_key.is_empty() {
+                    let request = Instant::now();
+                    post_play = Some(next_episode::PostPlay::loading(request));
+                    rt.spawn(task::next_episode(
+                        tx.clone(), c.clone(), pb.item.clone(), request,
+                    ));
+                    tapped = None;
+                    sidebar_click = None;
+                    nav.picker = None;
+                    play_settings = None;
+                    quality_menu = None;
+                } else {
+                    nav.stack.pop();
+                    nav.sync_grid();
+                }
                 mpv.stop();
                 playback = None;
-                nav.stack.pop();
-                nav.sync_grid();
             }
         }
 
@@ -1008,6 +1292,12 @@ fn main() -> Result<()> {
         let mut osd_action = None;
         let mut field_tapped = false;
         let out = egui_ctx.run(raw_input, |ctx| {
+            if let Some(post) = &post_play {
+                if let Some(command) = post.draw(ctx, autoplay) {
+                    post_command = Some(command);
+                }
+                return;
+            }
             let out = draw::draw(
                 ctx,
                 &nav,
@@ -1023,6 +1313,20 @@ fn main() -> Result<()> {
             field_tapped = out.field_tapped;
             if out.dismiss {
                 nav.picker = None;
+            }
+            if !in_playback {
+                if let Some(root) = offline_scope.as_ref() {
+                    let eligible = client.as_ref().zip(offline_token.as_deref()).is_some_and(|(client, token)| client.uses_token(token)) && matches!(nav.current(), Screen::Preplay { .. })
+                        && nav.preplay.as_ref().is_some_and(|item| matches!(item.kind.as_str(), "movie" | "episode"));
+                    if eligible || offline_panel.is_some() || matches!(nav.current(), Screen::Home { .. } | Screen::Error { .. } | Screen::Login { .. }) {
+                        offline_click = offline::draw(ctx, offline_panel.as_ref(), eligible, offline_busy, &offline_saved, root);
+                        if offline_panel.is_some() || offline_click.is_some() {
+                            tapped = None;
+                            sidebar_click = None;
+                            field_tapped = false;
+                        }
+                    }
+                }
             }
             if in_playback {
                 if !mpv.has_video() {
@@ -1138,6 +1442,10 @@ fn main() -> Result<()> {
                     play_settings = Some(0);
                     osd_until = Some(Instant::now() + OSD_TIMEOUT);
                 }
+                draw::OsdAction::OpenSubs if playback.as_ref().is_some_and(|pb| pb.item.rating_key.is_empty()) => {
+                    let _ = cycle_track(&mut mpv, player::TrackKind::Sub);
+                    osd_until = Some(Instant::now() + OSD_TIMEOUT);
+                }
                 draw::OsdAction::OpenSubs => {
                     let _ = pause_now(&mut mpv, &playback, client.as_ref(), &rt);
                     if let Some(pb) = &playback {
@@ -1217,7 +1525,7 @@ fn main() -> Result<()> {
         playback.as_ref().filter(|pb| !pb.item.is_channel()),
         client.as_ref(),
     ) {
-        let pos = mpv.position_ms();
+        let pos = report_position(pb, &mpv);
         rt.block_on(task::report(
             c.clone(),
             pb.item.clone(),
@@ -1234,6 +1542,22 @@ fn main() -> Result<()> {
         std::thread::sleep(Duration::from_millis(150));
     }
     Ok(())
+}
+
+/// Do not persist a remote address with userinfo or a query token.
+fn checkpoint_scope<'a>(profile: Option<&'a str>, client: Option<&Client>) -> Option<(&'a str, String)> {
+    let profile = profile.filter(|id| !id.is_empty())?;
+    let base = reqwest::Url::parse(client?.base()).ok()?;
+    Some((profile, format!("{}{}", base.origin().ascii_serialization(), base.path())))
+}
+
+fn report_position(pb: &Playback, mpv: &Player) -> i64 {
+    let position = mpv.position_ms();
+    if position <= 0 && pb.recovery.remote() {
+        pb.recovery.position()
+    } else {
+        position
+    }
 }
 
 /// The screens with a free-text field, where the Steam keyboard is useful.
@@ -1628,6 +1952,11 @@ fn handle_playback_action(
                     Ok(true)
                 }
                 3 => {
+                    if playback.as_ref().is_some_and(|pb| pb.item.rating_key.is_empty()) {
+                        let _ = cycle_track(mpv, player::TrackKind::Sub);
+                        bump_osd(osd_until);
+                        return Ok(true);
+                    }
                     if !mpv.is_paused() {
                         let _ = mpv.toggle_pause();
                     }
@@ -1716,7 +2045,7 @@ fn handle_playback_action(
                     c.clone(),
                     pb.item.clone(),
                     PlayState::Stopped,
-                    mpv.position_ms(),
+                    report_position(pb, mpv),
                 ));
             }
             mpv.stop();

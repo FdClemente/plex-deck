@@ -24,6 +24,7 @@ pub enum Msg {
         rails: Vec<(String, Vec<Item>)>,
     },
     Items(String, Vec<Item>),
+    NextEpisode(std::time::Instant, Option<Box<Item>>),
     /// Full metadata for the decision screen.
     Preplay(Box<Item>),
     /// The channel lineup: now, and optionally what follows.
@@ -67,6 +68,7 @@ pub enum Msg {
     SubtitleHits(Vec<plex::Stream>),
     Weather { temp_c: i32, code: u8 },
     CityHits(String, Vec<String>),
+    OfflineFinished { scope: std::path::PathBuf, result: Result<(), String> },
     Failed(String),
 }
 
@@ -601,6 +603,7 @@ fn urlencoding(s: &str) -> String {
 }
 
 pub async fn report(client: Client, item: Item, state: plex::PlayState, position_ms: i64) {
+    if item.rating_key.is_empty() { return; } // Local/offline playback never reports to Plex.
     if let Err(e) = client.timeline(&item, state, position_ms).await {
         tracing::debug!("timeline failed: {e}");
     }
@@ -631,4 +634,13 @@ pub async fn download_subtitle(tx: Tx, client: Client, rating_key: String, key: 
             ));
         }
     }
+}
+
+/// Resolve post-play asynchronously; a failed lookup must not interrupt the UI.
+pub async fn next_episode(tx: Tx, client: Client, item: Item, request: std::time::Instant) {
+    let next = match client.next_episode(&item).await {
+        Ok(next) => next,
+        Err(_) => None,
+    };
+    let _ = tx.send(Msg::NextEpisode(request, next.map(Box::new)));
 }
