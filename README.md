@@ -48,6 +48,8 @@ This is a single native binary. mpv decodes with VAAPI. The UI is egui in the sa
 
 Keyboard on a desktop: arrows, Enter, Esc, Space, I.
 
+In the search and weather-city fields, Gaming Mode opens the Steam keyboard on its own (not when a physical keyboard was just used). **Y** or a tap on the field brings it back; **B** leaves the field. `PLEX_DECK_STEAM_KEYBOARD=always|off` overrides the detection.
+
 ## Login
 
 A 4-letter code. Open [plex.tv/link](https://plex.tv/link) on a phone. Token lives in the system keyring.

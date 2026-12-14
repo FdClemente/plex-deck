@@ -165,6 +165,7 @@ pub fn draw(
 
     let mut tapped = None;
     let mut focus_rect = None;
+    let mut field_tapped = false;
 
     // The sidebar lives on the content screens only: login and errors have
     // nothing to navigate to.
@@ -475,7 +476,10 @@ pub fn draw(
                         ui.cursor().min,
                         egui::vec2((ui.available_width() - space::XL).min(560.0), HIT_MIN),
                     );
-                    ui.allocate_rect(field, egui::Sense::hover());
+                    // A tap on the field means "I want to type".
+                    if ui.allocate_rect(field, egui::Sense::click()).clicked() {
+                        field_tapped = true;
+                    }
                     ui.painter()
                         .rect_filled(field, radius::SM, color::SURFACE_RAISED);
                     ui.painter()
@@ -517,7 +521,7 @@ pub fn draw(
                     empty_state(
                         ui,
                         "Type to search",
-                        "Use the Steam keyboard, or any connected keyboard.",
+                        "Press Y or tap the field for the Steam keyboard, or use a connected keyboard.",
                     );
                 } else if results.is_empty() {
                     empty_state(
@@ -1106,13 +1110,16 @@ pub fn draw(
                         ui.cursor().min,
                         egui::vec2((ui.available_width() - space::XL).min(560.0), HIT_MIN),
                     );
-                    ui.allocate_rect(field, egui::Sense::hover());
+                    // A tap on the field means "I want to type".
+                    if ui.allocate_rect(field, egui::Sense::click()).clicked() {
+                        field_tapped = true;
+                    }
                     ui.painter()
                         .rect_filled(field, radius::SM, color::SURFACE_RAISED);
                     ui.painter()
                         .rect_stroke(field, radius::SM, egui::Stroke::new(1.5, ACCENT));
                     let shown = if query.is_empty() {
-                        "Start typing a city".to_string()
+                        "Start typing a city (Y for the keyboard)".to_string()
                     } else {
                         format!("{query}|")
                     };
@@ -1167,6 +1174,7 @@ pub fn draw(
         tapped,
         sidebar: sidebar_click,
         dismiss,
+        field_tapped,
     }
 }
 
@@ -1303,6 +1311,8 @@ pub struct DrawResult {
     pub tapped: Option<usize>,
     pub sidebar: Option<usize>,
     pub dismiss: bool,
+    /// The search or city field was tapped: the player wants to type.
+    pub field_tapped: bool,
 }
 
 fn grid_of_items(
