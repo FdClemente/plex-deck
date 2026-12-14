@@ -297,6 +297,35 @@ impl Client {
             .metadata)
     }
 
+    /// Look up the next regular episode within the same show (including the next season).
+    pub async fn next_episode(&self, current: &Item) -> Result<Option<Item>> {
+        if current.kind != "episode" || current.rating_key.is_empty() {
+            return Ok(None);
+        }
+        #[derive(serde::Deserialize)]
+        struct EpisodeParent {
+            #[serde(rename = "grandparentRatingKey")]
+            show: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct EpisodeParents {
+            #[serde(rename = "Metadata", default)]
+            rows: Vec<EpisodeParent>,
+        }
+        let key: String = url::form_urlencoded::byte_serialize(current.rating_key.as_bytes()).collect();
+        let ancestors = self
+            .get::<EpisodeParents>(&format!("/library/metadata/{key}"))
+            .await?;
+        let Some(show) = ancestors.rows.into_iter().next().and_then(|row| row.show) else {
+            return Ok(None);
+        };
+        let show: String = url::form_urlencoded::byte_serialize(show.as_bytes()).collect();
+        let episodes = self
+            .get::<Items>(&format!("/library/metadata/{show}/allLeaves"))
+            .await?;
+        Ok(next_in_order(current, episodes.metadata))
+    }
+
     pub async fn metadata(&self, rating_key: &str) -> Result<Option<Item>> {
         if let Some(hit) = self
             .meta_cache
@@ -586,4 +615,114 @@ fn tune_rating_key(body: &Subscriptions) -> Option<String> {
         .filter_map(|o| o.metadata.as_ref())
         .map(|m| m.rating_key.clone())
         .find(|k| !k.is_empty())
+}
+
+fn next_in_order(current: &Item, episodes: Vec<Item>) -> Option<Item> {
+    let current_number = (current.parent_index?, current.index?);
+    episodes
+        .into_iter()
+        .filter_map(|item| {
+            let number = (item.parent_index?, item.index?);
+            (item.kind == "episode" && item.rating_key != current.rating_key
+                && number.0 > 0 && number.1 > 0 && number > current_number)
+                .then_some((number, item))
+        })
+        .min_by_key(|(number, _)| *number)
+        .map(|(_, item)| item)
+}
+
+#[cfg(test)]
+mod next_episode_tests {
+    use super::*;
+    fn episode(key: &str, season: i32, index: i32) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "ratingKey": key, "key": format!("/library/metadata/{key}"), "type": "episode",
+            "title": key, "parentIndex": season, "index": index,
+        })).unwrap()
+    }
+
+    #[test]
+    fn next_episode_uses_season_and_episode_order() {
+        let current = episode("current", 1, 10);
+        let next = next_in_order(&current, vec![
+            episode("later", 3, 1),
+            episode("special", 0, 100),
+            episode("next", 2, 1),
+            episode("earlier", 1, 9),
+            current.clone(),
+        ]);
+        assert_eq!(next.unwrap().rating_key, "next");
+        assert!(next_in_order(&current, vec![current.clone()]).is_none());
+    }
+}
+
+impl Client {
+    pub fn uses_token(&self, token: &str) -> bool {
+        self.token == token
+    }
+
+    /// Use the PMS Download Queue, not the playback or Direct Play URL. The
+    /// queue decision must explicitly permit downloading for this user.
+    pub async fn offline_media(&self, rating_key: &str) -> Result<reqwest::Response> {
+        anyhow::ensure!(!rating_key.is_empty() && rating_key.bytes().all(|b| b.is_ascii_digit()), "Invalid media key");
+        let http = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .read_timeout(Duration::from_secs(30))
+            .build()?;
+        let headers = headers::plex_headers(&self.client_id, Some(&self.token));
+        let queue: serde_json::Value = http
+            .post(self.url("/downloadQueue"))
+            .headers(headers.clone()).send().await?.error_for_status()?.json().await?;
+        let queue = queue["MediaContainer"]["DownloadQueue"][0]["id"]
+            .as_u64().ok_or_else(|| anyhow::anyhow!("Plex did not provide a download queue"))?;
+        let path = format!("/library/metadata/{rating_key}");
+        let added: serde_json::Value = http
+            .post(self.url(&format!("/downloadQueue/{queue}/add")))
+            .query(&[("path", path.as_str()), ("mediaIndex", "0"), ("protocol", "http"),
+                     ("directPlay", "1"), ("directStream", "1"), ("videoQuality", "100")])
+            .headers(headers.clone()).send().await?.error_for_status()?.json().await?;
+        let items = added["MediaContainer"]["AddedQueueItems"].as_array()
+            .ok_or_else(|| anyhow::anyhow!("Plex did not add this title to Downloads"))?;
+        anyhow::ensure!(items.len() == 1 && items[0]["key"].as_str() == Some(path.as_str()), "Unexpected download queue entry");
+        let id = items[0]["id"].as_u64().ok_or_else(|| anyhow::anyhow!("Invalid queue entry"))?;
+        let entry = format!("/downloadQueue/{queue}/item/{id}");
+        let decision_url = self.url(&format!("{entry}/decision"));
+        let media_url = self.url(&format!("{entry}/media"));
+        for _ in 0..60 {
+            let reply = http.get(&decision_url).headers(headers.clone()).send().await?;
+            match reply.status().as_u16() {
+                400 | 503 => { tokio::time::sleep(Duration::from_secs(2)).await; continue; }
+                _ => {}
+            }
+            let decision: serde_json::Value = reply.error_for_status()?.json().await?;
+            anyhow::ensure!(download_allowed(&decision["MediaContainer"]["allowSync"]), "Plex does not allow downloads for this title");
+            let reply = http.get(&media_url).headers(headers.clone()).send().await?;
+            if reply.status().as_u16() == 503 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            anyhow::ensure!(reply.status().as_u16() == 200, "Plex refused to transfer the download");
+            return Ok(reply);
+        }
+        anyhow::bail!("Plex did not prepare the download in time")
+    }
+}
+
+fn download_allowed(value: &serde_json::Value) -> bool {
+    value.as_bool() == Some(true) || value.as_u64() == Some(1) ||
+        matches!(value.as_str(), Some("1" | "true"))
+}
+
+#[cfg(test)]
+mod download_permission_tests {
+    #[test]
+    fn permission_requires_explicit_positive_decision() {
+        for value in [serde_json::json!(true), serde_json::json!(1), serde_json::json!("1")] {
+            assert!(super::download_allowed(&value));
+        }
+        for value in [serde_json::Value::Null, serde_json::json!(false), serde_json::json!("0")] {
+            assert!(!super::download_allowed(&value));
+        }
+    }
 }

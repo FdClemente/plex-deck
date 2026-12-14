@@ -531,6 +531,8 @@ pub struct Part {
     #[serde(default, deserialize_with = "lenient_i64")]
     pub id: Option<i64>,
     pub key: Option<String>,
+    #[serde(default, deserialize_with = "lenient_i64")]
+    pub size: Option<i64>,
     pub container: Option<String>,
     #[serde(rename = "Stream", default)]
     pub streams: Vec<Stream>,
