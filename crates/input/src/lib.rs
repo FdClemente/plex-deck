@@ -50,7 +50,9 @@ impl Source {
         match ev {
             Event::KeyDown { .. } | Event::TextInput { .. } => Some(Source::Keyboard),
             Event::ControllerButtonDown { .. } => Some(Source::Gamepad),
-            Event::ControllerAxisMotion { value, .. } if value.abs() > AXIS_DEADZONE => {
+            Event::ControllerAxisMotion { value, .. }
+                if *value < -AXIS_DEADZONE || *value > AXIS_DEADZONE =>
+            {
                 Some(Source::Gamepad)
             }
             Event::MouseButtonDown { .. } | Event::FingerDown { .. } => Some(Source::Pointer),
@@ -433,6 +435,14 @@ mod tests {
         assert_eq!(Source::of(&axis(Axis::LeftX, 5_000)), None);
         assert_eq!(
             Source::of(&axis(Axis::LeftX, 30_000)),
+            Some(Source::Gamepad)
+        );
+    }
+
+    #[test]
+    fn minimum_stick_axis_value_counts_as_gamepad_use() {
+        assert_eq!(
+            Source::of(&axis(Axis::LeftX, i16::MIN)),
             Some(Source::Gamepad)
         );
     }
